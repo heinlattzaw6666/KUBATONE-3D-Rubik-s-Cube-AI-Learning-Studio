@@ -8,7 +8,7 @@ import React, {
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { RotateCcw, Hand, Orbit } from 'lucide-react';
+import { RotateCcw, Hand, Orbit, Lock, Unlock } from 'lucide-react';
 import type { FaceKey, InteractionMode, MoveNotation } from '../types/cube';
 import { FACE_COLORS, MOVE_SPECS } from '../utils/cubeLogic';
 import { soundEngine } from '../utils/sound';
@@ -193,6 +193,10 @@ export const Cube3DCanvas = forwardRef<Cube3DHandle, Cube3DCanvasProps>(
   ) {
     const mountRef = useRef<HTMLDivElement | null>(null);
     const [contextLost, setContextLost] = useState(false);
+    const [isViewLocked, setIsViewLocked] = useState(false);
+
+    const viewLockedRef = useRef(false);
+    viewLockedRef.current = isViewLocked;
 
     const interactionModeRef = useRef(interactionMode);
     interactionModeRef.current = interactionMode;
@@ -942,9 +946,10 @@ export const Cube3DCanvas = forwardRef<Cube3DHandle, Cube3DCanvasProps>(
           }
         }
 
-        // 10-second idle auto-rotation showcase
+        // 10-second idle auto-rotation showcase (disabled when view is locked)
         const idleElapsed = now - engine.lastActivityAt;
         const canAutoRotate =
+          !viewLockedRef.current &&
           idleElapsed >= IDLE_ROTATE_DELAY_MS &&
           !engine.activeTurn &&
           engine.moveQueue.length === 0 &&
@@ -1031,6 +1036,7 @@ export const Cube3DCanvas = forwardRef<Cube3DHandle, Cube3DCanvasProps>(
       // Wake up idle auto-rotation after 10s of stillness
       const idleCheckTimer = window.setInterval(() => {
         if (
+          !viewLockedRef.current &&
           !controls.autoRotate &&
           !engine.activeTurn &&
           engine.moveQueue.length === 0 &&
@@ -1085,17 +1091,32 @@ export const Cube3DCanvas = forwardRef<Cube3DHandle, Cube3DCanvasProps>(
         else v.set(0, 0, Math.sign(v.z) || 1);
       }
 
+      let orbitSuspendedForSwipe = false;
+
       function onPointerDown(e: PointerEvent) {
         engine.touchIdle();
+
+        if (viewLockedRef.current) {
+          controls.enabled = false;
+        }
+
         if (disabledRef.current || interactionModeRef.current !== 'swipe') {
           return;
         }
-        if (engine.activeTurn || engine.moveQueue.length > 0) return;
 
         getCanvasNdc(e.clientX, e.clientY);
         raycaster.setFromCamera(pointerNdc, camera);
         const hits = raycaster.intersectObjects(raycastTargets, false);
         if (hits.length > 0) {
+          // Disable OrbitControls in capture phase before OrbitControls sees this pointerdown
+          controls.enabled = false;
+          orbitSuspendedForSwipe = true;
+          engine.isPointerDragging = true;
+
+          if (engine.activeTurn || engine.moveQueue.length > 0) {
+            return;
+          }
+
           const hit = hits[0];
           const hitFace = hit.face;
           if (!hitFace) return;
@@ -1109,8 +1130,6 @@ export const Cube3DCanvas = forwardRef<Cube3DHandle, Cube3DCanvasProps>(
             .normalize();
           snapNormalToCardinal(worldNormal);
 
-          controls.enabled = false;
-          engine.isPointerDragging = true;
           activeDrag = {
             startX: e.clientX,
             startY: e.clientY,
@@ -1186,8 +1205,6 @@ export const Cube3DCanvas = forwardRef<Cube3DHandle, Cube3DCanvasProps>(
         );
 
         activeDrag.consumed = true;
-        controls.enabled = true;
-        engine.isPointerDragging = false;
         activeDrag = null;
 
         if (matched) {
@@ -1196,16 +1213,17 @@ export const Cube3DCanvas = forwardRef<Cube3DHandle, Cube3DCanvasProps>(
       }
 
       function onPointerUp() {
-        if (activeDrag) {
+        if (activeDrag || orbitSuspendedForSwipe) {
           activeDrag = null;
-          controls.enabled = true;
+          orbitSuspendedForSwipe = false;
           engine.isPointerDragging = false;
+          controls.enabled = !viewLockedRef.current;
           engine.touchIdle();
         }
       }
 
       const canvas = renderer.domElement;
-      canvas.addEventListener('pointerdown', onPointerDown);
+      canvas.addEventListener('pointerdown', onPointerDown, true);
       window.addEventListener('pointermove', onPointerMove);
       window.addEventListener('pointerup', onPointerUp);
       window.addEventListener('pointercancel', onPointerUp);
@@ -1248,7 +1266,7 @@ export const Cube3DCanvas = forwardRef<Cube3DHandle, Cube3DCanvasProps>(
         controls.removeEventListener('start', onControlsStart);
         controls.removeEventListener('end', onControlsEnd);
         controls.removeEventListener('change', onControlsChange);
-        canvas.removeEventListener('pointerdown', onPointerDown);
+        canvas.removeEventListener('pointerdown', onPointerDown, true);
         window.removeEventListener('pointermove', onPointerMove);
         window.removeEventListener('pointerup', onPointerUp);
         window.removeEventListener('pointercancel', onPointerUp);
@@ -1276,6 +1294,19 @@ export const Cube3DCanvas = forwardRef<Cube3DHandle, Cube3DCanvasProps>(
     useEffect(() => {
       engineRef.current?.updatePreview(previewMove);
     }, [previewMove]);
+
+    useEffect(() => {
+      const eng = engineRef.current;
+      if (!eng) return;
+      eng.controls.enabled = !isViewLocked;
+      if (isViewLocked) {
+        eng.controls.autoRotate = false;
+        eng.isPointerDragging = false;
+      } else {
+        eng.touchIdle();
+      }
+      eng.requestRender();
+    }, [isViewLocked]);
 
     useImperativeHandle(ref, () => ({
       enqueueMoves(moves, options) {
@@ -1377,6 +1408,7 @@ export const Cube3DCanvas = forwardRef<Cube3DHandle, Cube3DCanvasProps>(
               type="button"
               onClick={() => {
                 engineRef.current?.touchIdle();
+                setIsViewLocked(false);
                 onChangeInteractionMode('orbit');
               }}
               className={`inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-lg px-2 py-1 sm:px-2.5 sm:py-1.5 text-[11px] sm:text-xs font-semibold transition-all active:translate-y-[1px] ${
@@ -1431,13 +1463,52 @@ export const Cube3DCanvas = forwardRef<Cube3DHandle, Cube3DCanvasProps>(
         {/* Bottom-Left subtle gesture & keyboard guide */}
         <div className="pointer-events-none absolute bottom-3.5 left-3.5 z-10 hidden sm:flex items-center gap-2 rounded-lg border border-white/10 bg-[#0d1424]/90 px-3 py-1.5 text-xs text-slate-300 shadow-[0_8px_20px_rgba(0,0,0,0.5)]">
           <span>
-            {interactionMode === 'swipe'
-              ? 'Drag face to turn · Drag backdrop to orbit'
-              : 'Drag anywhere to orbit 360° · Scroll to zoom'}
+            {isViewLocked
+              ? 'View locked · Swipe any face to turn'
+              : interactionMode === 'swipe'
+                ? 'Drag face to turn · Drag backdrop to orbit'
+                : 'Drag anywhere to orbit 360° · Scroll to zoom'}
           </span>
           <span aria-hidden="true">·</span>
           <span className="font-mono text-emerald-300">Keys: U D L R F B</span>
         </div>
+
+        {/* Bottom-Right View Lock Button right beside the 3D Cube */}
+        <button
+          type="button"
+          onClick={() => {
+            setIsViewLocked((prev) => {
+              const next = !prev;
+              if (next && interactionMode === 'orbit') {
+                onChangeInteractionMode('swipe');
+              }
+              return next;
+            });
+          }}
+          aria-pressed={isViewLocked}
+          title={
+            isViewLocked
+              ? 'Unlock cube angle so you can orbit again'
+              : 'Lock current cube angle for steady layer swiping'
+          }
+          className={`absolute bottom-2.5 right-2.5 sm:bottom-3.5 sm:right-3.5 z-10 inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border px-2.5 py-1.5 sm:px-3 sm:py-1.5 text-[11px] sm:text-xs font-semibold transition-all active:translate-y-[1px] ${
+            isViewLocked
+              ? 'border-amber-400/70 bg-amber-500/20 text-amber-100 shadow-[0_8px_22px_rgba(245,158,11,0.35),inset_0_1px_0_rgba(255,255,255,0.2)] hover:bg-amber-500/30'
+              : 'border-white/15 bg-[#0d1424]/95 text-slate-200 shadow-[0_6px_18px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.1)] hover:bg-slate-800 hover:text-white'
+          }`}
+        >
+          {isViewLocked ? (
+            <>
+              <Lock className="h-3.5 w-3.5 text-amber-300" />
+              <span>Locked</span>
+            </>
+          ) : (
+            <>
+              <Unlock className="h-3.5 w-3.5 text-slate-300" />
+              <span>Lock</span>
+            </>
+          )}
+        </button>
       </div>
     );
   }
