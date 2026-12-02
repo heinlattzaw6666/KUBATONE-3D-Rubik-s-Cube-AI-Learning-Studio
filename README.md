@@ -2,6 +2,7 @@
 
 An interactive, 100% offline-capable 3D Rubik's Cube Progressive Web App built with **React**, **TypeScript**, **Three.js**, and **Tailwind CSS**.
 
+##Here my url_playlink (https://kubatone-bion.pages.dev/)
 ## Features
 
 - **60fps 3D Rubik's Cube Engine**: 27 beveled cubies with glossy competition pigments, studio environment reflections, quaternion-based layer animations, and a 10-second idle showcase rotation.
